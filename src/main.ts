@@ -370,7 +370,7 @@ const createWindow = async () => {
         title: "Unknown USB Keyboard",
         message: "Allow VIA Desktop to access an unknown keyboard?",
         detail:
-          "This keyboard is not in VIA's built-in device list. Select a device to allow it, or Cancel to ignore it.",
+          "This keyboard is not in VIA's built-in device list. Select a device to allow it, or Cancel to ignore it.\n\nIf your keyboard doesn't appear after approval, load the manufacturer's VIA JSON in the Design tab.",
         buttons: [
           ...candidates.map(
             ({ name, vendorId, productId }) =>
