@@ -33,8 +33,7 @@ On Linux, grant your user read/write access to your keyboard's `/dev/hidraw*` de
 To start the application locally:
 
 ```sh
-./build-via.sh
-npm install
+make
 npm start
 ```
 
