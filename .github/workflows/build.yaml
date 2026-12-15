@@ -27,27 +27,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: scripts/patch-via.sh
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           repository: the-via/app
+          path: via-app
           fetch-depth: 0
           persist-credentials: false
       - name: Use Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Install dependencies
+        working-directory: via-app
         run: |
           bun install
           bun run refresh-kbs
       - name: Apply patches
-        run: |
-          sed -i 's|^\(\s*\)//\(.*fetch.*\)|\1\2|; s|^\(\s*\)\(const hash = document.getElementById.*\)|\1//\2|' src/utils/device-store.ts
-          sed -i 's/dispatch(loadStoredCustomDefinitions/await dispatch(loadStoredCustomDefinitions/' src/store/devicesThunks.ts
-          sed -i 's/dispatch(setForceAuthorize(true))/dispatch(setForceAuthorize(false))/' src/store/devicesThunks.ts
+        run: ./scripts/patch-via.sh via-app
       - name: Build
+        working-directory: via-app
         run: bun run build
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: via-build
-          path: dist/
+          path: via-app/dist/
           retention-days: 1
       - name: Prepare draft release
         id: release
