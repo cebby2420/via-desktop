@@ -24,7 +24,16 @@ const bundledDef = {
   layouts: { keymap: [["0,0"]] },
 };
 
-async function startTestServer(t, { onlyLocalDefinitions = true } = {}) {
+async function startTestServer(
+  t,
+  {
+    onlyLocalDefinitions = true,
+    fetcher = async () => {
+      throw new Error("offline");
+    },
+    setup,
+  } = {},
+) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "via-server-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -55,15 +64,17 @@ async function startTestServer(t, { onlyLocalDefinitions = true } = {}) {
   );
   fs.writeFileSync(path.join(fontsDir, "fonts.css"), "/* fira */");
 
+  if (setup) {
+    setup({ defsFileDir, viaPublicPath });
+  }
+
   const { requestHandler } = createViaRequestHandler({
     defsFileDir,
     viaBaseUrl: "https://example.test/",
     onlyLocalDefinitions,
     viaPublicPath,
     fontsDir,
-    fetcher: async () => {
-      throw new Error("offline");
-    },
+    fetcher,
   });
 
   const server = http.createServer(requestHandler);
@@ -71,11 +82,11 @@ async function startTestServer(t, { onlyLocalDefinitions = true } = {}) {
   t.after(() => new Promise((resolve) => server.close(resolve)));
 
   const { port } = server.address();
-  return `http://127.0.0.1:${port}`;
+  return { baseUrl: `http://127.0.0.1:${port}`, defsFileDir };
 }
 
 test("serves SPA fallback index.html for client-side routes", async (t) => {
-  const baseUrl = await startTestServer(t);
+  const { baseUrl } = await startTestServer(t);
   for (const route of ["/", "/design", "/settings", "/test"]) {
     const res = await fetch(`${baseUrl}${route}`);
     assert.equal(res.status, 200);
@@ -84,14 +95,14 @@ test("serves SPA fallback index.html for client-side routes", async (t) => {
 });
 
 test("serves bundled desktop fonts under /desktop-fonts/", async (t) => {
-  const baseUrl = await startTestServer(t);
+  const { baseUrl } = await startTestServer(t);
   const res = await fetch(`${baseUrl}/desktop-fonts/fonts.css`);
   assert.equal(res.status, 200);
   assert.equal(await res.text(), "/* fira */");
 });
 
 test("serves catalog and bundled definitions and rejects traversal or unknown paths", async (t) => {
-  const baseUrl = await startTestServer(t);
+  const { baseUrl } = await startTestServer(t);
 
   const hashRes = await fetch(`${baseUrl}/definitions/hash.json`);
   assert.equal(hashRes.status, 200);
@@ -106,4 +117,112 @@ test("serves catalog and bundled definitions and rejects traversal or unknown pa
 
   const traversalRes = await fetch(`${baseUrl}/definitions/..%2Findex.html`);
   assert.equal(traversalRes.status, 404);
+});
+
+test("prefers newer bundled definitions over stale cached copies", async (t) => {
+  const staleCachedDef = {
+    ...bundledDef,
+    name: "Old Cached Keyboard",
+  };
+  const { baseUrl } = await startTestServer(t, {
+    onlyLocalDefinitions: true,
+    setup: ({ defsFileDir }) => {
+      const cachedPath = path.join(defsFileDir, "v3", "123.json");
+      fs.mkdirSync(path.dirname(cachedPath), { recursive: true });
+      fs.writeFileSync(cachedPath, JSON.stringify(staleCachedDef));
+      const olderThanBundled = new Date(catalog.index.generatedAt - 1000);
+      fs.utimesSync(cachedPath, olderThanBundled, olderThanBundled);
+    },
+  });
+
+  const res = await fetch(`${baseUrl}/definitions/v3/123.json`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), bundledDef);
+});
+
+test("fetches missing definitions remotely, deduplicates concurrent requests, and caches result", async (t) => {
+  const remoteDef = {
+    vendorProductId: 999,
+    matrix: { rows: 2, cols: 2 },
+    layouts: { keymap: [["0,0"]] },
+  };
+  let fetchCount = 0;
+  let releaseFetch;
+  const pendingFetch = new Promise((resolve) => (releaseFetch = resolve));
+
+  const { baseUrl, defsFileDir } = await startTestServer(t, {
+    onlyLocalDefinitions: false,
+    fetcher: async (url) => {
+      assert.equal(url, "https://example.test/definitions/v3/999.json");
+      fetchCount += 1;
+      await pendingFetch;
+      return Response.json(remoteDef);
+    },
+  });
+
+  const first = fetch(`${baseUrl}/definitions/v3/999.json`);
+  const second = fetch(`${baseUrl}/definitions/v3/999.json`);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  releaseFetch();
+
+  const [res1, res2] = await Promise.all([first, second]);
+  assert.equal(res1.status, 200);
+  assert.equal(res2.status, 200);
+  assert.deepEqual(await res1.json(), remoteDef);
+  assert.deepEqual(await res2.json(), remoteDef);
+  assert.equal(fetchCount, 1);
+
+  const cached = JSON.parse(
+    fs.readFileSync(path.join(defsFileDir, "v3", "999.json"), "utf8"),
+  );
+  assert.deepEqual(cached, remoteDef);
+});
+
+test("serves stale cached definition immediately and refreshes it in the background", async (t) => {
+  const cachedDef = {
+    vendorProductId: 456,
+    name: "Stale Cached",
+    matrix: { rows: 1, cols: 1 },
+    layouts: { keymap: [["0,0"]] },
+  };
+  const updatedDef = {
+    ...cachedDef,
+    name: "Fresh Remote",
+  };
+  let refreshed;
+  const refreshDone = new Promise((resolve) => (refreshed = resolve));
+
+  const { baseUrl, defsFileDir } = await startTestServer(t, {
+    onlyLocalDefinitions: false,
+    setup: ({ defsFileDir }) => {
+      const cachedPath = path.join(defsFileDir, "v3", "456.json");
+      fs.mkdirSync(path.dirname(cachedPath), { recursive: true });
+      fs.writeFileSync(cachedPath, JSON.stringify(cachedDef));
+      const staleTime = new Date(catalog.index.generatedAt);
+      fs.utimesSync(cachedPath, staleTime, staleTime);
+    },
+    fetcher: async (url) => {
+      assert.equal(url, "https://example.test/definitions/v3/456.json");
+      refreshed();
+      return Response.json(updatedDef);
+    },
+  });
+
+  const firstRes = await fetch(`${baseUrl}/definitions/v3/456.json`);
+  assert.equal(firstRes.status, 200);
+  assert.deepEqual(await firstRes.json(), cachedDef);
+
+  await refreshDone;
+  // Wait for atomic rename to finish writing the refreshed file to disk.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const secondRes = await fetch(`${baseUrl}/definitions/v3/456.json`);
+  assert.equal(secondRes.status, 200);
+  assert.deepEqual(await secondRes.json(), updatedDef);
+  assert.deepEqual(
+    JSON.parse(
+      fs.readFileSync(path.join(defsFileDir, "v3", "456.json"), "utf8"),
+    ),
+    updatedDef,
+  );
 });
