@@ -38,7 +38,6 @@ type WindowBounds = {
 let serverPort: number | undefined;
 let serverProcess: ReturnType<typeof utilityProcess.fork> | undefined;
 let serverRestartCount = 0;
-let isRestartingServer = false;
 let isQuitting = false;
 let supportedVendorProductIds = new Set<number>();
 let catalogRefresh: Promise<boolean> | undefined;
@@ -172,7 +171,6 @@ protocol.registerSchemesAsPrivileged([
 
 const startServer = (): Promise<number> => {
   if (serverProcess) {
-    isRestartingServer = true;
     serverProcess.kill();
     serverPort = undefined;
   }
@@ -184,12 +182,14 @@ const startServer = (): Promise<number> => {
       String(Boolean(settings.getSync("onlyLocalDefinitions"))),
     ]);
     serverProcess = child;
-    isRestartingServer = false;
 
     let settled = false;
     child.once(
       "message",
       ({ port, supportedIds }: { port: number; supportedIds: number[] }) => {
+        if (serverProcess !== child) {
+          return;
+        }
         settled = true;
         serverRestartCount = 0;
         supportedVendorProductIds = new Set(supportedIds);
@@ -198,7 +198,8 @@ const startServer = (): Promise<number> => {
       },
     );
     child.once("exit", (code) => {
-      if (serverProcess === child) {
+      const isCurrentServer = serverProcess === child;
+      if (isCurrentServer) {
         serverProcess = undefined;
         serverPort = undefined;
       }
@@ -207,7 +208,7 @@ const startServer = (): Promise<number> => {
         reject(new Error(`Server process exited before ready (code ${code})`));
         return;
       }
-      if (!isQuitting && !isRestartingServer) {
+      if (isCurrentServer && !isQuitting) {
         log.error("Local server exited unexpectedly with code", code);
         if (serverRestartCount < MAX_SERVER_RESTARTS) {
           serverRestartCount += 1;
@@ -539,7 +540,7 @@ app.on("window-all-closed", () => {
 app.on("activate", () => {
   // On OS X it's common to re-create a window in the app when the
   // dock icon is clicked and there are no other windows open.
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
+  if (serverPort !== undefined && BrowserWindow.getAllWindows().length === 0) {
+    void createWindow();
   }
 });
