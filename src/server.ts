@@ -46,6 +46,16 @@ export function createViaRequestHandler(config: ServerConfig) {
   const bundledHash = readLocalJson(
     path.join(bundledDefinitions, "hash.json"),
   )?.value;
+  const bundledIndex = readLocalJson(
+    path.join(bundledDefinitions, "supported_kbs.json"),
+  )?.value;
+  const bundledGeneratedAt =
+    typeof bundledIndex === "object" &&
+    bundledIndex !== null &&
+    "generatedAt" in bundledIndex &&
+    typeof bundledIndex.generatedAt === "number"
+      ? bundledIndex.generatedAt
+      : undefined;
   const definitionRefreshes = new Map<string, Promise<unknown>>();
 
   function refreshDefinition(
@@ -72,7 +82,20 @@ export function createViaRequestHandler(config: ServerConfig) {
 
   async function getDefinition(relativePath: string, id: number) {
     const local = readLocalJson(path.join(defsFileDir, relativePath));
-    if (local && isKeyboardDefinition(local.value, id)) {
+    const bundled = readLocalJson(path.join(bundledDefinitions, relativePath));
+    const hasValidBundled =
+      bundled !== undefined && isKeyboardDefinition(bundled.value, id);
+    const isLocalStalerThanBundled =
+      hasValidBundled &&
+      local !== undefined &&
+      bundledGeneratedAt !== undefined &&
+      local.modifiedAt < bundledGeneratedAt;
+
+    if (
+      local &&
+      isKeyboardDefinition(local.value, id) &&
+      !isLocalStalerThanBundled
+    ) {
       if (
         !onlyLocalDefinitions &&
         local.modifiedAt <= catalog.index.generatedAt
@@ -82,8 +105,7 @@ export function createViaRequestHandler(config: ServerConfig) {
       return local.value;
     }
 
-    const bundled = readLocalJson(path.join(bundledDefinitions, relativePath));
-    if (bundled && isKeyboardDefinition(bundled.value, id)) {
+    if (hasValidBundled) {
       if (!onlyLocalDefinitions && catalog.hash !== bundledHash) {
         void refreshDefinition(relativePath, id);
       }
@@ -122,7 +144,7 @@ export function createViaRequestHandler(config: ServerConfig) {
         res.end(req.method === "GET" ? JSON.stringify(value) : undefined);
         return;
       }
-      if (keyboard || requestPath.startsWith("/definitions/")) {
+      if (requestPath.startsWith("/definitions/")) {
         res.writeHead(404).end();
         return;
       }
