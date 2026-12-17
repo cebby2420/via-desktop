@@ -15,8 +15,8 @@
     "prettier:check": "prettier . --check"
   },
   "dependencies": {
-    "@fontsource/fira-sans": "^5.3.0",
-    "@fontsource/fira-sans-condensed": "^5.3.0",
+    "@fontsource/fira-sans": "^5.3.1",
+    "@fontsource/fira-sans-condensed": "^5.3.1",
     "electron-log": "^5.4.4",
     "electron-settings": "^4.0.4",
     "finalhandler": "^2.1.1",
