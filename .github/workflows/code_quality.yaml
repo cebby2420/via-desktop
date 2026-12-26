@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   lint:
-    name: Run ESLint
+    name: Run Oxlint
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,8 +25,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
 
-  prettier:
-    name: Check Prettier
+  format:
+    name: Check Formatting
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,7 +39,7 @@ jobs:
           node-version: lts/*
           cache: npm
       - run: npm ci
-      - run: npm run prettier:check
+      - run: npm run fmt:check
 
   typecheck:
     name: Typecheck

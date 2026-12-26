@@ -30,7 +30,7 @@ export function createViaRequestHandler(config: ServerConfig) {
     onlyLocalDefinitions,
     viaPublicPath,
     fontsDir,
-    fetcher = net.fetch,
+    fetcher = (input, init) => net.fetch(input, init),
   } = config;
 
   const serveApplication = serveStatic(viaPublicPath, {
