@@ -59,7 +59,11 @@ export function createSettingsStore(
     } catch (error) {
       logger.error("Failed to save settings file", filePath, error);
     } finally {
-      fs.rmSync(temporary, { force: true });
+      try {
+        fs.rmSync(temporary, { force: true });
+      } catch {
+        // Ignore cleanup errors (e.g. ENOTDIR when parent path is a file).
+      }
     }
   };
 
@@ -71,7 +75,11 @@ export function createSettingsStore(
     },
     set: (key: string, value: unknown) => {
       const data = load();
-      data[key] = value;
+      if (value === undefined) {
+        delete data[key];
+      } else {
+        data[key] = value;
+      }
       save(data);
     },
   };

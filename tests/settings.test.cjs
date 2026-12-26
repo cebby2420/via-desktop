@@ -78,3 +78,34 @@ test("logs save errors instead of throwing when target path cannot be written", 
   assert.equal(errors.length, 1);
   assert.deepEqual(fs.readdirSync(root), ["settings.json"]);
 });
+
+test("logs save errors instead of throwing ENOTDIR when parent path is a file", (t) => {
+  const { root, errors, logger } = tempSettings(t);
+  const fileAsDir = path.join(root, "not-a-dir");
+  fs.writeFileSync(fileAsDir, "x");
+
+  const store = createSettingsStore(
+    path.join(fileAsDir, "settings.json"),
+    logger,
+  );
+  store.set("onlyLocalDefinitions", true);
+
+  assert.equal(errors.length, 1);
+});
+
+test("deletes key when set to undefined so memory matches disk", (t) => {
+  const { root, logger } = tempSettings(t);
+  const filePath = path.join(root, "settings.json");
+  const store = createSettingsStore(filePath, logger);
+
+  store.set("onlyLocalDefinitions", true);
+  assert.equal(store.has("onlyLocalDefinitions"), true);
+
+  store.set("onlyLocalDefinitions", undefined);
+  assert.equal(store.has("onlyLocalDefinitions"), false);
+  assert.equal(store.get("onlyLocalDefinitions"), undefined);
+
+  const reloaded = createSettingsStore(filePath, logger);
+  assert.equal(reloaded.has("onlyLocalDefinitions"), false);
+  assert.equal(reloaded.get("onlyLocalDefinitions"), undefined);
+});

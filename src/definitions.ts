@@ -119,7 +119,7 @@ async function saveJson(file: string, value: unknown) {
     await fs.promises.writeFile(temporary, JSON.stringify(value));
     await fs.promises.rename(temporary, file);
   } finally {
-    await fs.promises.rm(temporary, { force: true });
+    await fs.promises.rm(temporary, { force: true }).catch(() => undefined);
   }
 }
 

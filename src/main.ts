@@ -62,7 +62,13 @@ const loadAllowedUnknownDevices = (): Set<number> => {
   const stored = appSettings.get("allowedUnknownDevices");
   return new Set(
     Array.isArray(stored)
-      ? stored.filter((id): id is number => typeof id === "number")
+      ? stored.filter(
+          (id): id is number =>
+            typeof id === "number" &&
+            Number.isInteger(id) &&
+            id >= 0 &&
+            id <= 0xffffffff,
+        )
       : [],
   );
 };
@@ -439,10 +445,12 @@ const createWindow = async () => {
     windowSession.off("select-hid-device", selectHidDevice);
   });
 
+  let reloadGeneration = 0;
   const reloadDefinitions = async () => {
+    const generation = ++reloadGeneration;
     serverRestartCount = 0;
     await startServer();
-    if (!mainWindow.isDestroyed()) {
+    if (generation === reloadGeneration && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(APP_ORIGIN);
     }
   };
