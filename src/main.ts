@@ -17,39 +17,34 @@ import path from "path";
 import fs from "fs";
 import process from "process";
 import { refreshCatalog } from "./definitions";
+import {
+  APP_ORIGIN,
+  APP_SCHEME,
+  formatUsbId,
+  getVendorProductId,
+  getVisibleWindowBounds,
+  isExternalHttpUrl,
+  isViaOrigin,
+  toLocalServerUrl,
+} from "./main-helpers";
 import log from "electron-log/main";
 import { initMenu } from "./menu";
 import settings from "electron-settings";
 import { updateElectronApp } from "update-electron-app";
 
 const VIA_BASE_URL = "https://usevia.app/";
-const APP_SCHEME = "via-desktop";
-const APP_ORIGIN = `${APP_SCHEME}://index.html`;
 const MAX_SERVER_RESTARTS = 3;
-
-type WindowBounds = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  isMaximized?: boolean;
-};
 
 let serverPort: number | undefined;
 let serverProcess: ReturnType<typeof utilityProcess.fork> | undefined;
 let serverRestartCount = 0;
 let isQuitting = false;
 let supportedVendorProductIds = new Set<number>();
+let allowedUnknownDevices = new Set<number>();
 let catalogRefresh: Promise<boolean> | undefined;
 const defsFileDir = path.join(app.getPath("sessionData"), "definitions");
 
-const isViaOrigin = (url: string) =>
-  url === APP_ORIGIN || url.startsWith(`${APP_ORIGIN}/`);
-
-const getVendorProductId = (vendorId: number, productId: number) =>
-  vendorId * 65536 + productId;
-
-const getAllowedUnknownDevices = (): Set<number> => {
+const loadAllowedUnknownDevices = (): Set<number> => {
   const stored = settings.getSync("allowedUnknownDevices");
   return new Set(
     Array.isArray(stored)
@@ -59,48 +54,24 @@ const getAllowedUnknownDevices = (): Set<number> => {
 };
 
 const allowUnknownDevice = (vendorProductId: number) => {
-  const allowed = getAllowedUnknownDevices();
-  allowed.add(vendorProductId);
-  settings.setSync("allowedUnknownDevices", [...allowed]);
+  allowedUnknownDevices.add(vendorProductId);
+  settings.setSync("allowedUnknownDevices", [...allowedUnknownDevices]);
 };
 
-const getSavedWindowBounds = (): WindowBounds | undefined => {
-  const raw = settings.getSync("windowBounds");
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return undefined;
+const openExternalUrl = (url: string) => {
+  if (!isExternalHttpUrl(url)) {
+    return;
   }
-  const { x, y, width, height, isMaximized } = raw as Record<string, unknown>;
-  if (
-    typeof x !== "number" ||
-    typeof y !== "number" ||
-    typeof width !== "number" ||
-    typeof height !== "number" ||
-    width < 1024 ||
-    height < 768
-  ) {
-    return undefined;
-  }
-
-  const bounds = { x, y, width, height };
-  const visibleOnDisplay = screen.getAllDisplays().some(({ workArea }) => {
-    const overlapX =
-      Math.min(bounds.x + bounds.width, workArea.x + workArea.width) -
-      Math.max(bounds.x, workArea.x);
-    const overlapY =
-      Math.min(bounds.y + bounds.height, workArea.y + workArea.height) -
-      Math.max(bounds.y, workArea.y);
-    return overlapX >= 100 && overlapY >= 100;
+  void shell.openExternal(url).catch((error) => {
+    log.error("Failed to open external URL", url, error);
   });
-
-  if (!visibleOnDisplay) {
-    return undefined;
-  }
-
-  return {
-    ...bounds,
-    isMaximized: typeof isMaximized === "boolean" ? isMaximized : false,
-  };
 };
+
+const getSavedWindowBounds = () =>
+  getVisibleWindowBounds(
+    settings.getSync("windowBounds"),
+    screen.getAllDisplays().map(({ workArea }) => workArea),
+  );
 
 const run = (args: string[], done: () => void): void => {
   const updateExe = path.resolve(
@@ -292,17 +263,13 @@ const createWindow = async () => {
 
   // Open external links in the system browser and block navigation off the VIA origin.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) {
-      void shell.openExternal(url);
-    }
+    openExternalUrl(url);
     return { action: "deny" };
   });
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (!isViaOrigin(url)) {
       event.preventDefault();
-      if (/^https?:\/\//.test(url)) {
-        void shell.openExternal(url);
-      }
+      openExternalUrl(url);
     }
   });
 
@@ -311,7 +278,7 @@ const createWindow = async () => {
 
   const isAllowedDevice = (vendorProductId: number) =>
     supportedVendorProductIds.has(vendorProductId) ||
-    getAllowedUnknownDevices().has(vendorProductId);
+    allowedUnknownDevices.has(vendorProductId);
 
   // Register a device permission handler that allows access to the devices registered in the VIA definitions files
   // or previously approved by the user through the unknown-device picker.
@@ -343,10 +310,14 @@ const createWindow = async () => {
 
   const selectHidDevice = async (
     event: Event,
-    { deviceList }: SelectHidDeviceDetails,
+    { deviceList, frame }: SelectHidDeviceDetails,
     callback: (deviceId?: string) => void,
   ) => {
     event.preventDefault();
+    if (!frame || !isViaOrigin(frame.url)) {
+      callback();
+      return;
+    }
     const candidates = deviceList.filter(
       (device) =>
         !isAllowedDevice(getVendorProductId(device.vendorId, device.productId)),
@@ -375,7 +346,7 @@ const createWindow = async () => {
         buttons: [
           ...candidates.map(
             ({ name, vendorId, productId }) =>
-              `${name || "USB keyboard"} (${vendorId.toString(16)}:${productId.toString(16)})`,
+              `${name || "USB keyboard"} (${formatUsbId(vendorId, productId)})`,
           ),
           "Cancel",
         ],
@@ -426,7 +397,8 @@ const createWindow = async () => {
       void downloadKeyboardDefinitions();
     },
     async () => {
-      await settings.set("allowedUnknownDevices", []);
+      allowedUnknownDevices.clear();
+      settings.setSync("allowedUnknownDevices", []);
       loggedAllowedDevices.clear();
       if (!mainWindow.isDestroyed()) {
         await mainWindow.loadURL(APP_ORIGIN);
@@ -453,12 +425,13 @@ void app.whenReady().then(async () => {
     if (serverPort === undefined) {
       return new Response("Local server is not running", { status: 503 });
     }
-    const requested = new URL(request.url);
-    const url = new URL(
-      requested.pathname + requested.search,
-      `http://127.0.0.1:${serverPort}`,
+    const url = toLocalServerUrl(request.url, serverPort);
+    if (!url) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    return fetch(url, { method: request.method }).catch(
+      () => new Response("Local server is unavailable", { status: 503 }),
     );
-    return fetch(url, { method: request.method });
   });
 
   // Redirect Google Fonts requests to the bundled Fira Sans stylesheet so key legends work offline.
@@ -492,6 +465,7 @@ void app.whenReady().then(async () => {
   if (!settings.hasSync("allowedUnknownDevices")) {
     settings.setSync("allowedUnknownDevices", []);
   }
+  allowedUnknownDevices = loadAllowedUnknownDevices();
 
   try {
     await startServer();

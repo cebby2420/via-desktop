@@ -22,10 +22,15 @@ type LocalJson = { value: unknown; modifiedAt: number };
 
 export function readLocalJson(file: string): LocalJson | undefined {
   try {
-    return {
-      value: JSON.parse(fs.readFileSync(file, "utf8")),
-      modifiedAt: fs.statSync(file).mtimeMs,
-    };
+    const fd = fs.openSync(file, "r");
+    try {
+      return {
+        value: JSON.parse(fs.readFileSync(fd, "utf8")),
+        modifiedAt: fs.fstatSync(fd).mtimeMs,
+      };
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return undefined;
   }
@@ -55,7 +60,7 @@ function isCatalog(value: unknown): value is Catalog {
   );
 }
 
-function readCatalogPair(dir: string) {
+export function readCatalogPair(dir: string) {
   const index = readLocalJson(path.join(dir, "supported_kbs.json"));
   const hash = readLocalJson(path.join(dir, "hash.json"));
   const catalog = { index: index?.value, hash: hash?.value };

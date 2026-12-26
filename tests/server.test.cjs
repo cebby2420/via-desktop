@@ -147,6 +147,8 @@ test("fetches missing definitions remotely, deduplicates concurrent requests, an
     layouts: { keymap: [["0,0"]] },
   };
   let fetchCount = 0;
+  let markFetchStarted;
+  const fetchStarted = new Promise((resolve) => (markFetchStarted = resolve));
   let releaseFetch;
   const pendingFetch = new Promise((resolve) => (releaseFetch = resolve));
 
@@ -155,14 +157,16 @@ test("fetches missing definitions remotely, deduplicates concurrent requests, an
     fetcher: async (url) => {
       assert.equal(url, "https://example.test/definitions/v3/999.json");
       fetchCount += 1;
+      markFetchStarted();
       await pendingFetch;
       return Response.json(remoteDef);
     },
   });
 
   const first = fetch(`${baseUrl}/definitions/v3/999.json`);
+  await fetchStarted;
   const second = fetch(`${baseUrl}/definitions/v3/999.json`);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setTimeout(resolve, 50));
   releaseFetch();
 
   const [res1, res2] = await Promise.all([first, second]);
@@ -214,7 +218,15 @@ test("serves stale cached definition immediately and refreshes it in the backgro
 
   await refreshDone;
   // Wait for atomic rename to finish writing the refreshed file to disk.
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  const cachedPath = path.join(defsFileDir, "v3", "456.json");
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    const current = JSON.parse(fs.readFileSync(cachedPath, "utf8"));
+    if (current.name === updatedDef.name) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 
   const secondRes = await fetch(`${baseUrl}/definitions/v3/456.json`);
   assert.equal(secondRes.status, 200);
@@ -225,4 +237,52 @@ test("serves stale cached definition immediately and refreshes it in the backgro
     ),
     updatedDef,
   );
+});
+
+test("handles HEAD with Content-Length and rejects unsupported methods under /definitions/", async (t) => {
+  const { baseUrl } = await startTestServer(t);
+  const expectedBody = JSON.stringify(catalog.hash);
+
+  const headRes = await fetch(`${baseUrl}/definitions/hash.json`, {
+    method: "HEAD",
+  });
+  assert.equal(headRes.status, 200);
+  assert.equal(
+    Number(headRes.headers.get("content-length")),
+    Buffer.byteLength(expectedBody),
+  );
+  assert.equal(await headRes.text(), "");
+
+  const postRes = await fetch(`${baseUrl}/definitions/hash.json`, {
+    method: "POST",
+  });
+  assert.equal(postRes.status, 405);
+  assert.equal(postRes.headers.get("allow"), "GET, HEAD");
+});
+
+test("rejects unsafe integer definition IDs without fetching remotely", async (t) => {
+  let fetched = false;
+  const { baseUrl } = await startTestServer(t, {
+    onlyLocalDefinitions: false,
+    fetcher: async () => {
+      fetched = true;
+      return Response.json({});
+    },
+  });
+
+  const res = await fetch(
+    `${baseUrl}/definitions/v3/99999999999999999999999.json`,
+  );
+  assert.equal(res.status, 404);
+  assert.equal(fetched, false);
+});
+
+test("returns client errors for malformed URIs and path traversal instead of SPA fallback", async (t) => {
+  const { baseUrl } = await startTestServer(t);
+
+  const malformedRes = await fetch(`${baseUrl}/%c0%af`);
+  assert.equal(malformedRes.status, 400);
+
+  const traversalRes = await fetch(`${baseUrl}/..%2F..%2Fetc/passwd`);
+  assert.ok(traversalRes.status === 400 || traversalRes.status === 403);
 });
