@@ -15,8 +15,6 @@
     "fmt:check": "oxfmt --check ."
   },
   "dependencies": {
-    "@fontsource/fira-sans": "^5.3.1",
-    "@fontsource/fira-sans-condensed": "^5.3.1",
     "electron-log": "^5.4.4",
     "electron-settings": "^4.0.4",
     "finalhandler": "^2.1.1",
@@ -35,6 +33,8 @@
     "@electron-forge/plugin-vite": "^8.1.2",
     "@electron-forge/publisher-github": "^8.1.2",
     "@electron/fuses": "^2.1.3",
+    "@fontsource/fira-sans": "^5.3.1",
+    "@fontsource/fira-sans-condensed": "^5.3.1",
     "@types/finalhandler": "^1.2.4",
     "@types/serve-static": "^2.2.0",
     "electron": "45.8.1",

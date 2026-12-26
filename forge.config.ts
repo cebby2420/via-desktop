@@ -17,21 +17,30 @@ import { FuseV1Options, FuseVersion } from "@electron/fuses";
 // https://github.com/electron-userland/electron-installer-redhat/issues/343
 function getRpmSpecTemplate(): string | undefined {
   if (process.platform !== "linux") return undefined;
-  const original = fs.readFileSync(
-    path.join(
-      process.cwd(),
-      "node_modules",
-      "electron-installer-redhat",
-      "resources",
-      "spec.ejs",
-    ),
-    "utf8",
+  const specPath = path.join(
+    path.dirname(require.resolve("electron-installer-redhat")),
+    "..",
+    "resources",
+    "spec.ejs",
   );
+  const original = fs.readFileSync(specPath, "utf8");
   const patched = original.replace(
     " usr/* %{buildroot}/usr/",
     " %{_topdir}/BUILD/usr/* %{buildroot}/usr/",
   );
-  const target = path.join(os.tmpdir(), "via-desktop-rpm.spec.ejs");
+  if (patched === original) {
+    if (original.includes("%{_topdir}/BUILD/usr/* %{buildroot}/usr/")) {
+      return undefined;
+    }
+    throw new Error(
+      "Failed to patch electron-installer-redhat spec.ejs for RPM 4.20+",
+    );
+  }
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "via-desktop-rpm-"));
+  process.once("exit", () => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+  const target = path.join(tempDir, "spec.ejs");
   fs.writeFileSync(target, patched);
   return target;
 }

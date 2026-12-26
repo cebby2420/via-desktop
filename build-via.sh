@@ -2,16 +2,28 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-declare VIA_DIR="${VIA_DIR:-via-app}"
+VIA_DIR="${VIA_DIR:-$SCRIPT_DIR/via-app}"
+CLONED=false
 
-[ -d "$VIA_DIR" ] || git clone https://github.com/the-via/app "$VIA_DIR"
-cd "$VIA_DIR"
-bun i
-bun run refresh-kbs
-"$SCRIPT_DIR/scripts/patch-via.sh" .
-bun run build
+cleanup() {
+  if [ "$CLONED" = true ]; then
+    rm -rf "$VIA_DIR"
+  fi
+}
+trap cleanup EXIT
 
-rm -rf ../public
-cp -R dist ../public
-cd ..
-rm -rf "$VIA_DIR"
+if [ ! -d "$VIA_DIR" ]; then
+  git clone https://github.com/the-via/app "$VIA_DIR"
+  CLONED=true
+fi
+
+(
+  cd "$VIA_DIR"
+  bun i
+  bun run refresh-kbs
+  "$SCRIPT_DIR/scripts/patch-via.sh" .
+  bun run build
+)
+
+rm -rf "$SCRIPT_DIR/public"
+cp -R "$VIA_DIR/dist" "$SCRIPT_DIR/public"

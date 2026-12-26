@@ -34,15 +34,25 @@ import { updateElectronApp } from "update-electron-app";
 
 const VIA_BASE_URL = "https://usevia.app/";
 const MAX_SERVER_RESTARTS = 3;
+const SERVER_STABILITY_MS = 10_000;
 
 let serverPort: number | undefined;
 let serverProcess: ReturnType<typeof utilityProcess.fork> | undefined;
 let serverRestartCount = 0;
+let serverRestartResetTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingServerStart: Promise<number> | undefined;
 let isQuitting = false;
 let supportedVendorProductIds = new Set<number>();
 let allowedUnknownDevices = new Set<number>();
 let catalogRefresh: Promise<boolean> | undefined;
 const defsFileDir = path.join(app.getPath("sessionData"), "definitions");
+
+const clearServerRestartResetTimer = () => {
+  if (serverRestartResetTimer) {
+    clearTimeout(serverRestartResetTimer);
+    serverRestartResetTimer = undefined;
+  }
+};
 
 const loadAllowedUnknownDevices = (): Set<number> => {
   const stored = settings.getSync("allowedUnknownDevices");
@@ -81,9 +91,23 @@ const run = (args: string[], done: () => void): void => {
   );
   log.info("Spawning `%s` with args `%s`", updateExe, args);
 
-  spawn(updateExe, args, {
+  let finished = false;
+  const finish = () => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    done();
+  };
+
+  const child = spawn(updateExe, args, {
     detached: true,
-  }).on("close", done);
+  });
+  child.once("error", (error) => {
+    log.error("Failed to spawn Update.exe", error);
+    finish();
+  });
+  child.once("close", finish);
 };
 
 // Handle Squirrel startup events (Windows only)
@@ -141,12 +165,13 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const startServer = (): Promise<number> => {
+  clearServerRestartResetTimer();
   if (serverProcess) {
     serverProcess.kill();
     serverPort = undefined;
   }
 
-  return new Promise((resolve, reject) => {
+  const startPromise = new Promise<number>((resolve, reject) => {
     const child = utilityProcess.fork(path.join(__dirname, "server.js"), [
       defsFileDir,
       VIA_BASE_URL,
@@ -162,7 +187,14 @@ const startServer = (): Promise<number> => {
           return;
         }
         settled = true;
-        serverRestartCount = 0;
+        clearServerRestartResetTimer();
+        serverRestartResetTimer = setTimeout(() => {
+          if (serverProcess === child) {
+            serverRestartCount = 0;
+          }
+          serverRestartResetTimer = undefined;
+        }, SERVER_STABILITY_MS);
+        serverRestartResetTimer.unref();
         supportedVendorProductIds = new Set(supportedIds);
         serverPort = port;
         resolve(port);
@@ -171,11 +203,20 @@ const startServer = (): Promise<number> => {
     child.once("exit", (code) => {
       const isCurrentServer = serverProcess === child;
       if (isCurrentServer) {
+        clearServerRestartResetTimer();
         serverProcess = undefined;
         serverPort = undefined;
       }
       if (!settled) {
         settled = true;
+        if (
+          !isCurrentServer &&
+          pendingServerStart &&
+          pendingServerStart !== startPromise
+        ) {
+          resolve(pendingServerStart);
+          return;
+        }
         reject(new Error(`Server process exited before ready (code ${code})`));
         return;
       }
@@ -193,6 +234,9 @@ const startServer = (): Promise<number> => {
       }
     });
   });
+
+  pendingServerStart = startPromise;
+  return startPromise;
 };
 
 const downloadKeyboardDefinitions = (force = false) => {
@@ -247,9 +291,10 @@ const createWindow = async () => {
 
   mainWindow.on("close", () => {
     const isMaximized = mainWindow.isMaximized();
-    const bounds = isMaximized
-      ? mainWindow.getNormalBounds()
-      : mainWindow.getBounds();
+    const bounds =
+      isMaximized || mainWindow.isMinimized()
+        ? mainWindow.getNormalBounds()
+        : mainWindow.getBounds();
     settings.setSync("windowBounds", { ...bounds, isMaximized });
   });
 
@@ -380,6 +425,7 @@ const createWindow = async () => {
   });
 
   const reloadDefinitions = async () => {
+    serverRestartCount = 0;
     await startServer();
     if (!mainWindow.isDestroyed()) {
       await mainWindow.loadURL(APP_ORIGIN);
@@ -406,7 +452,10 @@ const createWindow = async () => {
     },
     async () => {
       const logDir = path.dirname(log.transports.file.getFile().path);
-      await shell.openPath(logDir);
+      const errorMessage = await shell.openPath(logDir);
+      if (errorMessage) {
+        log.error("Failed to open logs folder", logDir, errorMessage);
+      }
     },
   );
 
@@ -416,90 +465,97 @@ const createWindow = async () => {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
-void app.whenReady().then(async () => {
-  if (!hasSingleInstanceLock) {
-    return;
-  }
-
-  protocol.handle(APP_SCHEME, (request) => {
-    if (serverPort === undefined) {
-      return new Response("Local server is not running", { status: 503 });
+void app
+  .whenReady()
+  .then(async () => {
+    if (!hasSingleInstanceLock) {
+      return;
     }
-    const url = toLocalServerUrl(request.url, serverPort);
-    if (!url) {
-      return new Response("Forbidden", { status: 403 });
-    }
-    return fetch(url, { method: request.method }).catch(
-      () => new Response("Local server is unavailable", { status: 503 }),
-    );
-  });
 
-  // Redirect Google Fonts requests to the bundled Fira Sans stylesheet so key legends work offline.
-  session.defaultSession.webRequest.onBeforeRequest(
-    {
-      urls: ["https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"],
-    },
-    (details, callback) => {
-      if (details.url.startsWith("https://fonts.googleapis.com/")) {
-        callback({ redirectURL: `${APP_ORIGIN}/desktop-fonts/fonts.css` });
-        return;
+    protocol.handle(APP_SCHEME, (request) => {
+      if (serverPort === undefined) {
+        return new Response("Local server is not running", { status: 503 });
       }
-      callback({ cancel: true });
-    },
-  );
-
-  if (!settings.hasSync("onlyLocalDefinitions")) {
-    const choice = await dialog.showMessageBox({
-      type: "question",
-      title: "Keyboard definition downloads",
-      message: "Allow VIA Desktop to download keyboard definitions?",
-      detail:
-        "If enabled, VIA Desktop will connect to usevia.app to check for definition updates and download definitions for keyboards. Bundled and cached definitions remain available offline. You can change this later in the Settings menu.",
-      buttons: ["Use local definitions only", "Enable network downloads"],
-      defaultId: 0,
-      cancelId: 0,
+      const url = toLocalServerUrl(request.url, serverPort);
+      if (!url) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      return fetch(url, { method: request.method }).catch(
+        () => new Response("Local server is unavailable", { status: 503 }),
+      );
     });
-    settings.setSync("onlyLocalDefinitions", choice.response !== 1);
-  }
 
-  if (!settings.hasSync("allowedUnknownDevices")) {
-    settings.setSync("allowedUnknownDevices", []);
-  }
-  allowedUnknownDevices = loadAllowedUnknownDevices();
-
-  try {
-    await startServer();
-  } catch (error) {
-    log.error("Failed to start local server", error);
-    dialog.showErrorBox(
-      "VIA Desktop failed to start",
-      error instanceof Error
-        ? error.message
-        : "Could not start the local VIA server.",
+    // Redirect Google Fonts requests to the bundled Fira Sans stylesheet so key legends work offline.
+    session.defaultSession.webRequest.onBeforeRequest(
+      {
+        urls: ["https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"],
+      },
+      (details, callback) => {
+        if (details.url.startsWith("https://fonts.googleapis.com/")) {
+          callback({ redirectURL: `${APP_ORIGIN}/desktop-fonts/fonts.css` });
+          return;
+        }
+        callback({ cancel: true });
+      },
     );
+
+    if (!settings.hasSync("onlyLocalDefinitions")) {
+      const choice = await dialog.showMessageBox({
+        type: "question",
+        title: "Keyboard definition downloads",
+        message: "Allow VIA Desktop to download keyboard definitions?",
+        detail:
+          "If enabled, VIA Desktop will connect to usevia.app to check for definition updates and download definitions for keyboards. Bundled and cached definitions remain available offline. You can change this later in the Settings menu.",
+        buttons: ["Use local definitions only", "Enable network downloads"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      settings.setSync("onlyLocalDefinitions", choice.response !== 1);
+    }
+
+    if (!settings.hasSync("allowedUnknownDevices")) {
+      settings.setSync("allowedUnknownDevices", []);
+    }
+    allowedUnknownDevices = loadAllowedUnknownDevices();
+
+    try {
+      await startServer();
+    } catch (error) {
+      log.error("Failed to start local server", error);
+      dialog.showErrorBox(
+        "VIA Desktop failed to start",
+        error instanceof Error
+          ? error.message
+          : "Could not start the local VIA server.",
+      );
+      app.quit();
+      return;
+    }
+
+    await createWindow();
+    void downloadKeyboardDefinitions();
+
+    // Portable Windows packages have no Squirrel installer to run updates.
+    if (
+      process.platform !== "win32" ||
+      fs.existsSync(
+        path.resolve(path.dirname(process.execPath), "..", "Update.exe"),
+      )
+    ) {
+      updateElectronApp({
+        updateInterval: "1 week",
+        logger: log,
+      });
+    }
+  })
+  .catch((error) => {
+    log.error("Failed during app startup", error);
     app.quit();
-    return;
-  }
-
-  await createWindow();
-  void downloadKeyboardDefinitions();
-
-  // Portable Windows packages have no Squirrel installer to run updates.
-  if (
-    process.platform !== "win32" ||
-    fs.existsSync(
-      path.resolve(path.dirname(process.execPath), "..", "Update.exe"),
-    )
-  ) {
-    updateElectronApp({
-      updateInterval: "1 week",
-      logger: log,
-    });
-  }
-});
+  });
 
 app.on("before-quit", () => {
   isQuitting = true;
+  clearServerRestartResetTimer();
   serverProcess?.kill();
 });
 
@@ -515,6 +571,8 @@ app.on("activate", () => {
   // On OS X it's common to re-create a window in the app when the
   // dock icon is clicked and there are no other windows open.
   if (serverPort !== undefined && BrowserWindow.getAllWindows().length === 0) {
-    void createWindow();
+    void createWindow().catch((error) => {
+      log.error("Failed to re-create window", error);
+    });
   }
 });
