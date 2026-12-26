@@ -9,6 +9,7 @@ import {
   isKeyboardDefinition,
   JsonFetcher,
   readCatalog,
+  readCatalogPair,
   readLocalJson,
   refreshKeyboardDefinition,
 } from "./definitions";
@@ -35,6 +36,7 @@ export function createViaRequestHandler(config: ServerConfig) {
 
   const serveApplication = serveStatic(viaPublicPath, {
     index: ["index.html"],
+    fallthrough: false,
   });
   const serveDesktopFonts = serveStatic(fontsDir, {
     maxAge: "1y",
@@ -43,19 +45,9 @@ export function createViaRequestHandler(config: ServerConfig) {
   const bundledDefinitions = path.join(viaPublicPath, "definitions");
   // Keep the index, hash and device allowlist consistent for this window.
   const catalog = readCatalog(defsFileDir, bundledDefinitions);
-  const bundledHash = readLocalJson(
-    path.join(bundledDefinitions, "hash.json"),
-  )?.value;
-  const bundledIndex = readLocalJson(
-    path.join(bundledDefinitions, "supported_kbs.json"),
-  )?.value;
-  const bundledGeneratedAt =
-    typeof bundledIndex === "object" &&
-    bundledIndex !== null &&
-    "generatedAt" in bundledIndex &&
-    typeof bundledIndex.generatedAt === "number"
-      ? bundledIndex.generatedAt
-      : undefined;
+  const bundledCatalog = readCatalogPair(bundledDefinitions)?.catalog;
+  const bundledHash = bundledCatalog?.hash;
+  const bundledGeneratedAt = bundledCatalog?.index.generatedAt;
   const definitionRefreshes = new Map<string, Promise<unknown>>();
 
   function refreshDefinition(
@@ -115,7 +107,7 @@ export function createViaRequestHandler(config: ServerConfig) {
     if (!onlyLocalDefinitions) return refreshDefinition(relativePath, id);
   }
 
-  const requestHandler = async (
+  const handleRequest = async (
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ) => {
@@ -126,7 +118,11 @@ export function createViaRequestHandler(config: ServerConfig) {
       serveDesktopFonts(req, res, finalhandler(req, res));
       return;
     }
-    if (req.method === "GET" || req.method === "HEAD") {
+    if (requestPath.startsWith("/definitions/")) {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { Allow: "GET, HEAD" }).end();
+        return;
+      }
       const keyboard = /^\/definitions\/(v[23]\/([0-9]+)\.json)$/.exec(
         requestPath,
       );
@@ -136,21 +132,28 @@ export function createViaRequestHandler(config: ServerConfig) {
       } else if (requestPath === "/definitions/hash.json") {
         value = catalog.hash;
       } else if (keyboard) {
-        value = await getDefinition(keyboard[1], Number(keyboard[2]));
+        const id = Number(keyboard[2]);
+        if (Number.isSafeInteger(id)) {
+          value = await getDefinition(keyboard[1], id);
+        }
       }
       if (value !== undefined) {
+        const body = JSON.stringify(value);
         res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Length", Buffer.byteLength(body));
         res.setHeader("Cache-Control", "no-store");
-        res.end(req.method === "GET" ? JSON.stringify(value) : undefined);
+        res.end(req.method === "GET" ? body : undefined);
         return;
       }
-      if (requestPath.startsWith("/definitions/")) {
-        res.writeHead(404).end();
-        return;
-      }
+      res.writeHead(404).end();
+      return;
     }
 
-    serveApplication(req, res, () => {
+    serveApplication(req, res, (err) => {
+      if (err && err.statusCode !== 404) {
+        finalhandler(req, res)(err);
+        return;
+      }
       if (
         (req.method === "GET" || req.method === "HEAD") &&
         !path.extname(requestPath)
@@ -159,7 +162,17 @@ export function createViaRequestHandler(config: ServerConfig) {
         serveApplication(req, res, finalhandler(req, res));
         return;
       }
-      finalhandler(req, res)(undefined);
+      finalhandler(req, res)(err);
+    });
+  };
+
+  const requestHandler = (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ) => {
+    void handleRequest(req, res).catch((error) => {
+      log.error("Local server request failed", error);
+      finalhandler(req, res)(error);
     });
   };
 
@@ -167,38 +180,49 @@ export function createViaRequestHandler(config: ServerConfig) {
 }
 
 if (process.env.VIA_SERVER_TEST !== "1") {
-  const defsFileDir = process.argv[2];
-  const VIA_BASE_URL = process.argv[3];
-  const onlyLocalDefinitions = process.argv[4] === "true";
+  try {
+    const defsFileDir = process.argv[2];
+    const VIA_BASE_URL = process.argv[3];
+    const onlyLocalDefinitions = process.argv[4] === "true";
 
-  let viaPublicPath = path.join(process.resourcesPath, "public");
-  // In development mode, the resourcesPath does not exist, so we want the public folder from the project directory
-  if (!fs.existsSync(viaPublicPath)) {
-    log.info("Using development public folder");
-    viaPublicPath = path.join(__dirname, "../..", "public");
-  }
-
-  const { requestHandler, catalog } = createViaRequestHandler({
-    defsFileDir,
-    viaBaseUrl: VIA_BASE_URL,
-    onlyLocalDefinitions,
-    viaPublicPath,
-    fontsDir: path.join(__dirname, "fonts"),
-  });
-
-  const server = http.createServer(requestHandler);
-
-  server.listen(0, "127.0.0.1", function () {
-    const serverPort = (server.address() as AddressInfo).port;
-    log.info("Server started", serverPort);
-    if (process.parentPort) {
-      process.parentPort.postMessage({
-        port: serverPort,
-        supportedIds: [
-          ...catalog.index.vendorProductIds.v2,
-          ...catalog.index.vendorProductIds.v3,
-        ],
-      });
+    let viaPublicPath = process.resourcesPath
+      ? path.join(process.resourcesPath, "public")
+      : "";
+    // In development mode, the resourcesPath does not exist, so we want the public folder from the project directory
+    if (!viaPublicPath || !fs.existsSync(viaPublicPath)) {
+      log.info("Using development public folder");
+      viaPublicPath = path.join(__dirname, "../..", "public");
     }
-  });
+
+    const { requestHandler, catalog } = createViaRequestHandler({
+      defsFileDir,
+      viaBaseUrl: VIA_BASE_URL,
+      onlyLocalDefinitions,
+      viaPublicPath,
+      fontsDir: path.join(__dirname, "fonts"),
+    });
+
+    const server = http.createServer(requestHandler);
+    server.on("error", (error) => {
+      log.error("Local server error", error);
+      process.exitCode = 1;
+    });
+
+    server.listen(0, "127.0.0.1", function () {
+      const serverPort = (server.address() as AddressInfo).port;
+      log.info("Server started", serverPort);
+      if (process.parentPort) {
+        process.parentPort.postMessage({
+          port: serverPort,
+          supportedIds: [
+            ...catalog.index.vendorProductIds.v2,
+            ...catalog.index.vendorProductIds.v3,
+          ],
+        });
+      }
+    });
+  } catch (error) {
+    log.error("Failed to initialize local server", error);
+    process.exitCode = 1;
+  }
 }
