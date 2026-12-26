@@ -40,13 +40,21 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isValidHash(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/i.test(value);
+}
+
+function isValidVendorProductId(id: unknown): id is number {
+  return (
+    typeof id === "number" &&
+    Number.isInteger(id) &&
+    id >= 0 &&
+    id <= 0xffffffff
+  );
+}
+
 function isCatalog(value: unknown): value is Catalog {
-  if (
-    !isObject(value) ||
-    typeof value.hash !== "string" ||
-    !/^[0-9a-f]{64}$/i.test(value.hash) ||
-    !isObject(value.index)
-  ) {
+  if (!isObject(value) || !isValidHash(value.hash) || !isObject(value.index)) {
     return false;
   }
   const { generatedAt, version, vendorProductIds } = value.index;
@@ -55,7 +63,7 @@ function isCatalog(value: unknown): value is Catalog {
     typeof version === "string" &&
     isObject(vendorProductIds) &&
     [vendorProductIds.v2, vendorProductIds.v3].every(
-      (ids) => Array.isArray(ids) && ids.every(Number.isSafeInteger),
+      (ids) => Array.isArray(ids) && ids.every(isValidVendorProductId),
     )
   );
 }
@@ -129,6 +137,9 @@ export async function refreshCatalog(
   const signal = AbortSignal.timeout(downloadTimeout);
   const hashUrl = new URL("definitions/hash.json", baseUrl);
   const hash = await fetchJson(fetcher, hashUrl, signal);
+  if (!isValidHash(hash)) {
+    throw new Error("The downloaded definition catalog hash was invalid.");
+  }
   const index = await fetchJson(
     fetcher,
     new URL("definitions/supported_kbs.json", baseUrl),

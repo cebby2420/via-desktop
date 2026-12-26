@@ -286,3 +286,38 @@ test("returns client errors for malformed URIs and path traversal instead of SPA
   const traversalRes = await fetch(`${baseUrl}/..%2F..%2Fetc/passwd`);
   assert.ok(traversalRes.status === 400 || traversalRes.status === 403);
 });
+
+test("returns client errors for bad /desktop-fonts/ requests", async (t) => {
+  const { baseUrl } = await startTestServer(t);
+
+  const malformedRes = await fetch(`${baseUrl}/desktop-fonts/%c0%af`);
+  assert.equal(malformedRes.status, 400);
+
+  const traversalRes = await fetch(`${baseUrl}/desktop-fonts/..%2Findex.html`);
+  assert.ok(traversalRes.status === 400 || traversalRes.status === 403);
+
+  const postRes = await fetch(`${baseUrl}/desktop-fonts/fonts.css`, {
+    method: "POST",
+  });
+  assert.equal(postRes.status, 405);
+});
+
+test("rejects leading-zero and out-of-range definition IDs without fetching remotely", async (t) => {
+  let fetched = false;
+  const { baseUrl } = await startTestServer(t, {
+    onlyLocalDefinitions: false,
+    fetcher: async () => {
+      fetched = true;
+      return Response.json({});
+    },
+  });
+
+  const leadingZeroRes = await fetch(`${baseUrl}/definitions/v3/0123.json`);
+  assert.equal(leadingZeroRes.status, 404);
+
+  const outOfRangeRes = await fetch(
+    `${baseUrl}/definitions/v3/4294967296.json`,
+  );
+  assert.equal(outOfRangeRes.status, 404);
+  assert.equal(fetched, false);
+});

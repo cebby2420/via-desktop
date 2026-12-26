@@ -29,7 +29,7 @@ import {
 } from "./main-helpers";
 import log from "electron-log/main";
 import { initMenu } from "./menu";
-import settings from "electron-settings";
+import { createSettingsStore } from "./settings";
 import { updateElectronApp } from "update-electron-app";
 
 const VIA_BASE_URL = "https://usevia.app/";
@@ -40,12 +40,16 @@ let serverPort: number | undefined;
 let serverProcess: ReturnType<typeof utilityProcess.fork> | undefined;
 let serverRestartCount = 0;
 let serverRestartResetTimer: ReturnType<typeof setTimeout> | undefined;
-let pendingServerStart: Promise<number> | undefined;
+let supersedePendingStart: ((next: Promise<number>) => void) | undefined;
 let isQuitting = false;
 let supportedVendorProductIds = new Set<number>();
 let allowedUnknownDevices = new Set<number>();
 let catalogRefresh: Promise<boolean> | undefined;
 const defsFileDir = path.join(app.getPath("sessionData"), "definitions");
+const appSettings = createSettingsStore(
+  path.join(app.getPath("userData"), "settings.json"),
+  log,
+);
 
 const clearServerRestartResetTimer = () => {
   if (serverRestartResetTimer) {
@@ -55,7 +59,7 @@ const clearServerRestartResetTimer = () => {
 };
 
 const loadAllowedUnknownDevices = (): Set<number> => {
-  const stored = settings.getSync("allowedUnknownDevices");
+  const stored = appSettings.get("allowedUnknownDevices");
   return new Set(
     Array.isArray(stored)
       ? stored.filter((id): id is number => typeof id === "number")
@@ -65,7 +69,7 @@ const loadAllowedUnknownDevices = (): Set<number> => {
 
 const allowUnknownDevice = (vendorProductId: number) => {
   allowedUnknownDevices.add(vendorProductId);
-  settings.setSync("allowedUnknownDevices", [...allowedUnknownDevices]);
+  appSettings.set("allowedUnknownDevices", [...allowedUnknownDevices]);
 };
 
 const openExternalUrl = (url: string) => {
@@ -79,7 +83,7 @@ const openExternalUrl = (url: string) => {
 
 const getSavedWindowBounds = () =>
   getVisibleWindowBounds(
-    settings.getSync("windowBounds"),
+    appSettings.get("windowBounds"),
     screen.getAllDisplays().map(({ workArea }) => workArea),
   );
 
@@ -165,6 +169,8 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const startServer = (): Promise<number> => {
+  const previousSupersede = supersedePendingStart;
+  supersedePendingStart = undefined;
   clearServerRestartResetTimer();
   if (serverProcess) {
     serverProcess.kill();
@@ -175,18 +181,33 @@ const startServer = (): Promise<number> => {
     const child = utilityProcess.fork(path.join(__dirname, "server.js"), [
       defsFileDir,
       VIA_BASE_URL,
-      String(Boolean(settings.getSync("onlyLocalDefinitions"))),
+      String(Boolean(appSettings.get("onlyLocalDefinitions"))),
     ]);
     serverProcess = child;
 
     let settled = false;
+    const supersede = (next: Promise<number>) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(next);
+    };
+    supersedePendingStart = supersede;
+    const clearSupersede = () => {
+      if (supersedePendingStart === supersede) {
+        supersedePendingStart = undefined;
+      }
+    };
+
     child.once(
       "message",
       ({ port, supportedIds }: { port: number; supportedIds: number[] }) => {
-        if (serverProcess !== child) {
+        if (serverProcess !== child || settled) {
           return;
         }
         settled = true;
+        clearSupersede();
         clearServerRestartResetTimer();
         serverRestartResetTimer = setTimeout(() => {
           if (serverProcess === child) {
@@ -209,14 +230,7 @@ const startServer = (): Promise<number> => {
       }
       if (!settled) {
         settled = true;
-        if (
-          !isCurrentServer &&
-          pendingServerStart &&
-          pendingServerStart !== startPromise
-        ) {
-          resolve(pendingServerStart);
-          return;
-        }
+        clearSupersede();
         reject(new Error(`Server process exited before ready (code ${code})`));
         return;
       }
@@ -235,12 +249,12 @@ const startServer = (): Promise<number> => {
     });
   });
 
-  pendingServerStart = startPromise;
+  previousSupersede?.(startPromise);
   return startPromise;
 };
 
 const downloadKeyboardDefinitions = (force = false) => {
-  if (settings.getSync("onlyLocalDefinitions")) {
+  if (appSettings.get("onlyLocalDefinitions")) {
     return Promise.resolve(false);
   }
   return (catalogRefresh ??= refreshCatalog(
@@ -295,7 +309,7 @@ const createWindow = async () => {
       isMaximized || mainWindow.isMinimized()
         ? mainWindow.getNormalBounds()
         : mainWindow.getBounds();
-    settings.setSync("windowBounds", { ...bounds, isMaximized });
+    appSettings.set("windowBounds", { ...bounds, isMaximized });
   });
 
   // Replace Electron in the User-Agent with via-desktop so VIA shows its built-in
@@ -411,7 +425,8 @@ const createWindow = async () => {
       } else {
         callback();
       }
-    } catch {
+    } catch (error) {
+      log.error("Unknown HID device picker failed", error);
       callback();
     } finally {
       pickerOpen = false;
@@ -433,18 +448,26 @@ const createWindow = async () => {
   };
 
   initMenu(
+    Boolean(appSettings.get("onlyLocalDefinitions")),
     async () => {
       if (await downloadKeyboardDefinitions(true)) {
         await reloadDefinitions();
       }
     },
-    async () => {
+    async (onlyLocal: boolean) => {
+      appSettings.set("onlyLocalDefinitions", onlyLocal);
       await reloadDefinitions();
-      void downloadKeyboardDefinitions();
+      if (
+        !onlyLocal &&
+        (await downloadKeyboardDefinitions()) &&
+        !appSettings.get("onlyLocalDefinitions")
+      ) {
+        await reloadDefinitions();
+      }
     },
     async () => {
       allowedUnknownDevices.clear();
-      settings.setSync("allowedUnknownDevices", []);
+      appSettings.set("allowedUnknownDevices", []);
       loggedAllowedDevices.clear();
       if (!mainWindow.isDestroyed()) {
         await mainWindow.loadURL(APP_ORIGIN);
@@ -499,7 +522,7 @@ void app
       },
     );
 
-    if (!settings.hasSync("onlyLocalDefinitions")) {
+    if (!appSettings.has("onlyLocalDefinitions")) {
       const choice = await dialog.showMessageBox({
         type: "question",
         title: "Keyboard definition downloads",
@@ -510,11 +533,11 @@ void app
         defaultId: 0,
         cancelId: 0,
       });
-      settings.setSync("onlyLocalDefinitions", choice.response !== 1);
+      appSettings.set("onlyLocalDefinitions", choice.response !== 1);
     }
 
-    if (!settings.hasSync("allowedUnknownDevices")) {
-      settings.setSync("allowedUnknownDevices", []);
+    if (!appSettings.has("allowedUnknownDevices")) {
+      appSettings.set("allowedUnknownDevices", []);
     }
     allowedUnknownDevices = loadAllowedUnknownDevices();
 
@@ -555,6 +578,7 @@ void app
 
 app.on("before-quit", () => {
   isQuitting = true;
+  supersedePendingStart = undefined;
   clearServerRestartResetTimer();
   serverProcess?.kill();
 });
