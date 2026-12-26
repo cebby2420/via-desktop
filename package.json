@@ -5,14 +5,14 @@
   "description": "Offline-capable desktop application for VIA keyboard configuration",
   "main": ".vite/build/main.js",
   "scripts": {
-    "test": "node -r ts-node/register/transpile-only --test",
+    "test": "node --import tsx --test",
     "start": "electron-forge start",
     "package": "electron-forge package",
     "make": "electron-forge make",
     "publish": "electron-forge publish",
-    "lint": "eslint .",
-    "prettier": "prettier . --write",
-    "prettier:check": "prettier . --check"
+    "lint": "oxlint --deny-warnings .",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check ."
   },
   "dependencies": {
     "@fontsource/fira-sans": "^5.3.1",
@@ -35,16 +35,14 @@
     "@electron-forge/plugin-vite": "^8.1.2",
     "@electron-forge/publisher-github": "^8.1.2",
     "@electron/fuses": "^2.1.3",
-    "@eslint/js": "^10.0.1",
     "@types/finalhandler": "^1.2.4",
     "@types/serve-static": "^2.2.0",
     "electron": "45.8.1",
-    "eslint": "^10.17.0",
-    "globals": "^17.15.0",
-    "prettier": "^3.10.3",
-    "ts-node": "^10.9.2",
-    "typescript": "~5.9.3",
-    "typescript-eslint": "^8.76.0",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "tsx": "^4.23.16",
+    "typescript": "~7.1.2",
     "vite": "^8.4.4"
   },
   "repository": {

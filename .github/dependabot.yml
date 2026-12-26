@@ -26,10 +26,10 @@ updates:
           - "@electron-forge/*"
         update-types:
           - "major"
-      eslint:
+      oxlint:
         patterns:
-          - "eslint"
-          - "@eslint/*"
+          - "oxlint"
+          - "oxlint-*"
         update-types:
           - "major"
       fontsource:

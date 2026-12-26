@@ -44,15 +44,15 @@ npm start
 
 ```sh
 npm run lint
-npm run prettier:check
+npm run fmt:check
 npx tsc --noEmit
 npm test
 ```
 
-To auto-format with Prettier:
+To auto-format with Oxfmt:
 
 ```sh
-npm run prettier
+npm run fmt
 ```
 
 ## Build
