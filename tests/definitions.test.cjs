@@ -5,6 +5,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const {
   readCatalog,
+  readCatalogPair,
   refreshCatalog,
   refreshKeyboardDefinition,
 } = require("../src/definitions.ts");
@@ -153,4 +154,18 @@ test("rejects a changed hash, failed status and invalid keyboard body", async (t
     /Invalid keyboard definition/,
   );
   assert.deepEqual(fs.readdirSync(cache), []);
+});
+
+test("readCatalogPair returns undefined for missing or invalid pairs", (t) => {
+  const { cache } = profile(t);
+  assert.equal(readCatalogPair(cache), undefined);
+
+  fs.writeFileSync(
+    path.join(cache, "supported_kbs.json"),
+    JSON.stringify(oldCatalog.index),
+  );
+  assert.equal(readCatalogPair(cache), undefined);
+
+  fs.writeFileSync(path.join(cache, "hash.json"), JSON.stringify("not-a-hash"));
+  assert.equal(readCatalogPair(cache), undefined);
 });
