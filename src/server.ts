@@ -180,7 +180,7 @@ export function createViaRequestHandler(config: ServerConfig) {
   return { requestHandler, catalog };
 }
 
-if (process.env.VIA_SERVER_TEST !== "1") {
+if (!process.env.VITEST) {
   try {
     const defsFileDir = process.argv[2];
     const VIA_BASE_URL = process.argv[3];

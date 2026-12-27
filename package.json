@@ -5,7 +5,7 @@
   "description": "Offline-capable desktop application for VIA keyboard configuration",
   "main": ".vite/build/main.js",
   "scripts": {
-    "test": "node --import tsx --test",
+    "test": "vitest run",
     "start": "electron-forge start",
     "package": "electron-forge package",
     "make": "electron-forge make",
@@ -40,9 +40,9 @@
     "oxfmt": "^0.84.0",
     "oxlint": "^1.99.0",
     "oxlint-tsgolint": "^7.1.2000",
-    "tsx": "^4.23.16",
     "typescript": "~7.1.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   },
   "repository": {
     "type": "git",
