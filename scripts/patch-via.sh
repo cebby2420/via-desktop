@@ -11,7 +11,15 @@ apply_patch() {
   local description="$3"
   local tmp="${file}.tmp"
 
-  sed "$expr" "$file" > "$tmp"
+  if [ ! -f "$file" ]; then
+    echo "Error: missing file $file" >&2
+    exit 1
+  fi
+
+  if ! sed "$expr" "$file" > "$tmp"; then
+    rm -f "$tmp"
+    exit 1
+  fi
   if cmp -s "$file" "$tmp"; then
     rm -f "$tmp"
     echo "Error: patch had no effect ($description) in $file" >&2
