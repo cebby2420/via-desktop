@@ -41,6 +41,7 @@ export function createViaRequestHandler(config: ServerConfig) {
   const serveDesktopFonts = serveStatic(fontsDir, {
     maxAge: "1y",
     immutable: true,
+    fallthrough: false,
   });
   const bundledDefinitions = path.join(viaPublicPath, "definitions");
   // Keep the index, hash and device allowlist consistent for this window.
@@ -123,7 +124,7 @@ export function createViaRequestHandler(config: ServerConfig) {
         res.writeHead(405, { Allow: "GET, HEAD" }).end();
         return;
       }
-      const keyboard = /^\/definitions\/(v[23]\/([0-9]+)\.json)$/.exec(
+      const keyboard = /^\/definitions\/(v[23]\/(0|[1-9][0-9]*)\.json)$/.exec(
         requestPath,
       );
       let value: unknown;
@@ -133,7 +134,7 @@ export function createViaRequestHandler(config: ServerConfig) {
         value = catalog.hash;
       } else if (keyboard) {
         const id = Number(keyboard[2]);
-        if (Number.isSafeInteger(id)) {
+        if (Number.isInteger(id) && id <= 0xffffffff) {
           value = await getDefinition(keyboard[1], id);
         }
       }

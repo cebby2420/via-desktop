@@ -168,4 +168,32 @@ test("readCatalogPair returns undefined for missing or invalid pairs", (t) => {
 
   fs.writeFileSync(path.join(cache, "hash.json"), JSON.stringify("not-a-hash"));
   assert.equal(readCatalogPair(cache), undefined);
+
+  for (const invalidId of [-1, 0x100000000]) {
+    writePair(cache, {
+      ...oldCatalog,
+      index: {
+        ...oldCatalog.index,
+        vendorProductIds: { v2: [], v3: [invalidId] },
+      },
+    });
+    assert.equal(readCatalogPair(cache), undefined);
+  }
+});
+
+test("refreshCatalog rejects invalid hash before fetching supported_kbs.json", async (t) => {
+  const { cache } = profile(t);
+  let indexFetched = false;
+
+  await assert.rejects(
+    refreshCatalog(cache, baseUrl, true, async (url) => {
+      if (url.endsWith("/supported_kbs.json")) {
+        indexFetched = true;
+        return Response.json(newCatalog.index);
+      }
+      return Response.json("invalid-hash");
+    }),
+    /hash/,
+  );
+  assert.equal(indexFetched, false);
 });
