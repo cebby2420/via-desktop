@@ -1,17 +1,17 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { test } = require("node:test");
-const {
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { expect, onTestFinished, test } from "vitest";
+import {
+  type Catalog,
   readCatalog,
   readCatalogPair,
   refreshCatalog,
   refreshKeyboardDefinition,
-} = require("../src/definitions.ts");
+} from "../src/definitions";
 
 const baseUrl = "https://example.test/";
-const oldCatalog = {
+const oldCatalog: Catalog = {
   index: {
     generatedAt: 1,
     version: "1",
@@ -19,7 +19,7 @@ const oldCatalog = {
   },
   hash: "a".repeat(64),
 };
-const newCatalog = {
+const newCatalog: Catalog = {
   index: {
     generatedAt: 2,
     version: "1",
@@ -28,9 +28,9 @@ const newCatalog = {
   hash: "b".repeat(64),
 };
 
-function profile(t) {
+function profile() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "via-definitions-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const cache = path.join(root, "cache");
   const bundled = path.join(root, "bundled");
   fs.mkdirSync(cache);
@@ -39,37 +39,37 @@ function profile(t) {
   return { cache, bundled };
 }
 
-function writePair(dir, catalog, timestamp = new Date()) {
+function writePair(dir: string, catalog: Catalog, timestamp = new Date()) {
   for (const [file, value] of [
     ["supported_kbs.json", catalog.index],
     ["hash.json", catalog.hash],
-  ]) {
+  ] as const) {
     const target = path.join(dir, file);
     fs.writeFileSync(target, JSON.stringify(value));
     fs.utimesSync(target, timestamp, timestamp);
   }
 }
 
-test("starts with bundled definitions when the cache is empty or damaged", (t) => {
-  const { cache, bundled } = profile(t);
-  assert.deepEqual(readCatalog(cache, bundled), oldCatalog);
+test("starts with bundled definitions when the cache is empty or damaged", () => {
+  const { cache, bundled } = profile();
+  expect(readCatalog(cache, bundled)).toEqual(oldCatalog);
   fs.writeFileSync(path.join(cache, "catalog-cache.json"), "{");
   fs.writeFileSync(
     path.join(cache, "hash.json"),
     JSON.stringify(newCatalog.hash),
   );
-  assert.deepEqual(readCatalog(cache, bundled), oldCatalog);
+  expect(readCatalog(cache, bundled)).toEqual(oldCatalog);
 });
 
-test("prefers a newer bundled catalog over an older cached catalog", (t) => {
-  const { cache, bundled } = profile(t);
+test("prefers a newer bundled catalog over an older cached catalog", () => {
+  const { cache, bundled } = profile();
   writePair(cache, oldCatalog);
   writePair(bundled, newCatalog);
-  assert.deepEqual(readCatalog(cache, bundled), newCatalog);
+  expect(readCatalog(cache, bundled)).toEqual(newCatalog);
 });
 
-test("keeps the stale catalog and keyboard definition when offline", async (t) => {
-  const { cache, bundled } = profile(t);
+test("keeps the stale catalog and keyboard definition when offline", async () => {
+  const { cache, bundled } = profile();
   writePair(cache, newCatalog, new Date("2001-01-01"));
   const file = path.join(cache, "v3", "456.json");
   const url = new URL("definitions/v3/456.json", baseUrl);
@@ -80,94 +80,88 @@ test("keeps the stale catalog and keyboard definition when offline", async (t) =
   });
   fs.mkdirSync(path.dirname(file));
   fs.writeFileSync(file, saved);
-  const offline = async () => {
+  const offline = async (): Promise<Response> => {
     throw new Error("offline");
   };
 
-  assert.deepEqual(readCatalog(cache, bundled), newCatalog);
-  await assert.rejects(
-    refreshCatalog(cache, baseUrl, false, offline),
+  expect(readCatalog(cache, bundled)).toEqual(newCatalog);
+  await expect(refreshCatalog(cache, baseUrl, false, offline)).rejects.toThrow(
     /offline/,
   );
-  await assert.rejects(
+  await expect(
     refreshKeyboardDefinition(file, url, 456, offline),
-    /offline/,
-  );
-  assert.deepEqual(readCatalog(cache, bundled), newCatalog);
-  assert.equal(fs.readFileSync(file, "utf8"), saved);
-  assert.deepEqual(fs.readdirSync(cache).sort(), [
+  ).rejects.toThrow(/offline/);
+  expect(readCatalog(cache, bundled)).toEqual(newCatalog);
+  expect(fs.readFileSync(file, "utf8")).toBe(saved);
+  expect(fs.readdirSync(cache).sort()).toEqual([
     "hash.json",
     "supported_kbs.json",
     "v3",
   ]);
 });
 
-test("publishes a complete refresh and skips another download while fresh", async (t) => {
-  const { cache, bundled } = profile(t);
-  let releaseIndex;
-  const pendingIndex = new Promise((resolve) => (releaseIndex = resolve));
-  const fetcher = async (url) =>
+test("publishes a complete refresh and skips another download while fresh", async () => {
+  const { cache, bundled } = profile();
+  const { promise: pendingIndex, resolve: releaseIndex } =
+    Promise.withResolvers<Response>();
+  const fetcher = async (url: string) =>
     url.endsWith("/hash.json") ? Response.json(newCatalog.hash) : pendingIndex;
   const refreshing = refreshCatalog(cache, baseUrl, false, fetcher);
-  assert.deepEqual(readCatalog(cache, bundled), oldCatalog);
+  expect(readCatalog(cache, bundled)).toEqual(oldCatalog);
   releaseIndex(Response.json(newCatalog.index));
-  assert.equal(await refreshing, true);
-  assert.deepEqual(readCatalog(cache, bundled), newCatalog);
-  assert.equal(
-    await refreshCatalog(cache, baseUrl, false, () =>
-      assert.fail("Unexpected request"),
-    ),
-    false,
-  );
+  expect(await refreshing).toBe(true);
+  expect(readCatalog(cache, bundled)).toEqual(newCatalog);
+  expect(
+    await refreshCatalog(cache, baseUrl, false, () => {
+      throw new Error("Unexpected request");
+    }),
+  ).toBe(false);
 });
 
-test("rejects a changed hash, failed status and invalid keyboard body", async (t) => {
-  const { cache, bundled } = profile(t);
+test("rejects a changed hash, failed status and invalid keyboard body", async () => {
+  const { cache, bundled } = profile();
   let hash = oldCatalog.hash;
-  const changing = async (url) => {
+  const changing = async (url: string) => {
     if (!url.endsWith("/hash.json")) return Response.json(newCatalog.index);
     const response = Response.json(hash);
     hash = newCatalog.hash;
     return response;
   };
-  await assert.rejects(
-    refreshCatalog(cache, baseUrl, true, changing),
+  await expect(refreshCatalog(cache, baseUrl, true, changing)).rejects.toThrow(
     /changed/,
   );
-  await assert.rejects(
+  await expect(
     refreshCatalog(
       cache,
       baseUrl,
       true,
       async () => new Response(null, { status: 503 }),
     ),
-    /503/,
-  );
-  assert.deepEqual(readCatalog(cache, bundled), oldCatalog);
-  await assert.rejects(
+  ).rejects.toThrow(/503/);
+  expect(readCatalog(cache, bundled)).toEqual(oldCatalog);
+  await expect(
     refreshKeyboardDefinition(
       path.join(cache, "v3", "123.json"),
       new URL("definitions/v3/123.json", baseUrl),
       123,
       async () => Response.json({ vendorProductId: 456 }),
     ),
-    /Invalid keyboard definition/,
-  );
-  assert.deepEqual(fs.readdirSync(cache), []);
+  ).rejects.toThrow(/Invalid keyboard definition/);
+  expect(fs.readdirSync(cache)).toEqual([]);
 });
 
-test("readCatalogPair returns undefined for missing or invalid pairs", (t) => {
-  const { cache } = profile(t);
-  assert.equal(readCatalogPair(cache), undefined);
+test("readCatalogPair returns undefined for missing or invalid pairs", () => {
+  const { cache } = profile();
+  expect(readCatalogPair(cache)).toBeUndefined();
 
   fs.writeFileSync(
     path.join(cache, "supported_kbs.json"),
     JSON.stringify(oldCatalog.index),
   );
-  assert.equal(readCatalogPair(cache), undefined);
+  expect(readCatalogPair(cache)).toBeUndefined();
 
   fs.writeFileSync(path.join(cache, "hash.json"), JSON.stringify("not-a-hash"));
-  assert.equal(readCatalogPair(cache), undefined);
+  expect(readCatalogPair(cache)).toBeUndefined();
 
   for (const invalidId of [-1, 0x100000000]) {
     writePair(cache, {
@@ -177,15 +171,15 @@ test("readCatalogPair returns undefined for missing or invalid pairs", (t) => {
         vendorProductIds: { v2: [], v3: [invalidId] },
       },
     });
-    assert.equal(readCatalogPair(cache), undefined);
+    expect(readCatalogPair(cache)).toBeUndefined();
   }
 });
 
-test("refreshCatalog rejects invalid hash before fetching supported_kbs.json", async (t) => {
-  const { cache } = profile(t);
+test("refreshCatalog rejects invalid hash before fetching supported_kbs.json", async () => {
+  const { cache } = profile();
   let indexFetched = false;
 
-  await assert.rejects(
+  await expect(
     refreshCatalog(cache, baseUrl, true, async (url) => {
       if (url.endsWith("/supported_kbs.json")) {
         indexFetched = true;
@@ -193,7 +187,6 @@ test("refreshCatalog rejects invalid hash before fetching supported_kbs.json", a
       }
       return Response.json("invalid-hash");
     }),
-    /hash/,
-  );
-  assert.equal(indexFetched, false);
+  ).rejects.toThrow(/hash/);
+  expect(indexFetched).toBe(false);
 });

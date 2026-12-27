@@ -18,24 +18,5 @@
     "out/**",
     "public/**",
     "node_modules/**"
-  ],
-  "overrides": [
-    {
-      "files": ["tests/**/*.cjs"],
-      "rules": {
-        "typescript/no-floating-promises": [
-          "error",
-          {
-            "allowForKnownSafeCalls": [
-              {
-                "from": "package",
-                "name": ["test", "describe", "it"],
-                "package": "node:test"
-              }
-            ]
-          }
-        ]
-      }
-    }
   ]
 }

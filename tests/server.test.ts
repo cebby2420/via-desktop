@@ -1,13 +1,13 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const http = require("node:http");
-const os = require("node:os");
-const path = require("node:path");
-const { test } = require("node:test");
+import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { expect, onTestFinished, test, vi } from "vitest";
+import type { JsonFetcher } from "../src/definitions";
+import { createViaRequestHandler } from "../src/server";
 
-process.env.VIA_SERVER_TEST = "1";
-require.cache[require.resolve("electron")] = { exports: { net: { fetch } } };
-const { createViaRequestHandler } = require("../src/server.ts");
+vi.mock("electron", () => ({ net: { fetch } }));
 
 const catalog = {
   index: {
@@ -24,18 +24,21 @@ const bundledDef = {
   layouts: { keymap: [["0,0"]] },
 };
 
-async function startTestServer(
-  t,
-  {
-    onlyLocalDefinitions = true,
-    fetcher = async () => {
-      throw new Error("offline");
-    },
-    setup,
-  } = {},
-) {
+type TestServerOptions = {
+  onlyLocalDefinitions?: boolean;
+  fetcher?: JsonFetcher;
+  setup?: (dirs: { defsFileDir: string; viaPublicPath: string }) => void;
+};
+
+async function startTestServer({
+  onlyLocalDefinitions = true,
+  fetcher = async () => {
+    throw new Error("offline");
+  },
+  setup,
+}: TestServerOptions = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "via-server-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const defsFileDir = path.join(root, "cache");
   const viaPublicPath = path.join(root, "public");
@@ -78,53 +81,55 @@ async function startTestServer(
   });
 
   const server = http.createServer(requestHandler);
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(
+    () => new Promise<void>((resolve) => server.close(() => resolve())),
+  );
 
-  const { port } = server.address();
+  const { port } = server.address() as AddressInfo;
   return { baseUrl: `http://127.0.0.1:${port}`, defsFileDir };
 }
 
-test("serves SPA fallback index.html for client-side routes", async (t) => {
-  const { baseUrl } = await startTestServer(t);
+test("serves SPA fallback index.html for client-side routes", async () => {
+  const { baseUrl } = await startTestServer();
   for (const route of ["/", "/design", "/settings", "/test"]) {
     const res = await fetch(`${baseUrl}${route}`);
-    assert.equal(res.status, 200);
-    assert.match(await res.text(), /<body>VIA<\/body>/);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toMatch(/<body>VIA<\/body>/);
   }
 });
 
-test("serves bundled desktop fonts under /desktop-fonts/", async (t) => {
-  const { baseUrl } = await startTestServer(t);
+test("serves bundled desktop fonts under /desktop-fonts/", async () => {
+  const { baseUrl } = await startTestServer();
   const res = await fetch(`${baseUrl}/desktop-fonts/fonts.css`);
-  assert.equal(res.status, 200);
-  assert.equal(await res.text(), "/* fira */");
+  expect(res.status).toBe(200);
+  expect(await res.text()).toBe("/* fira */");
 });
 
-test("serves catalog and bundled definitions and rejects traversal or unknown paths", async (t) => {
-  const { baseUrl } = await startTestServer(t);
+test("serves catalog and bundled definitions and rejects traversal or unknown paths", async () => {
+  const { baseUrl } = await startTestServer();
 
   const hashRes = await fetch(`${baseUrl}/definitions/hash.json`);
-  assert.equal(hashRes.status, 200);
-  assert.equal(await hashRes.json(), catalog.hash);
+  expect(hashRes.status).toBe(200);
+  expect(await hashRes.json()).toBe(catalog.hash);
 
   const defRes = await fetch(`${baseUrl}/definitions/v3/123.json`);
-  assert.equal(defRes.status, 200);
-  assert.deepEqual(await defRes.json(), bundledDef);
+  expect(defRes.status).toBe(200);
+  expect(await defRes.json()).toEqual(bundledDef);
 
   const missingRes = await fetch(`${baseUrl}/definitions/v3/999.json`);
-  assert.equal(missingRes.status, 404);
+  expect(missingRes.status).toBe(404);
 
   const traversalRes = await fetch(`${baseUrl}/definitions/..%2Findex.html`);
-  assert.equal(traversalRes.status, 404);
+  expect(traversalRes.status).toBe(404);
 });
 
-test("prefers newer bundled definitions over stale cached copies", async (t) => {
+test("prefers newer bundled definitions over stale cached copies", async () => {
   const staleCachedDef = {
     ...bundledDef,
     name: "Old Cached Keyboard",
   };
-  const { baseUrl } = await startTestServer(t, {
+  const { baseUrl } = await startTestServer({
     onlyLocalDefinitions: true,
     setup: ({ defsFileDir }) => {
       const cachedPath = path.join(defsFileDir, "v3", "123.json");
@@ -136,26 +141,26 @@ test("prefers newer bundled definitions over stale cached copies", async (t) => 
   });
 
   const res = await fetch(`${baseUrl}/definitions/v3/123.json`);
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), bundledDef);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual(bundledDef);
 });
 
-test("fetches missing definitions remotely, deduplicates concurrent requests, and caches result", async (t) => {
+test("fetches missing definitions remotely, deduplicates concurrent requests, and caches result", async () => {
   const remoteDef = {
     vendorProductId: 999,
     matrix: { rows: 2, cols: 2 },
     layouts: { keymap: [["0,0"]] },
   };
   let fetchCount = 0;
-  let markFetchStarted;
-  const fetchStarted = new Promise((resolve) => (markFetchStarted = resolve));
-  let releaseFetch;
-  const pendingFetch = new Promise((resolve) => (releaseFetch = resolve));
+  const { promise: fetchStarted, resolve: markFetchStarted } =
+    Promise.withResolvers<void>();
+  const { promise: pendingFetch, resolve: releaseFetch } =
+    Promise.withResolvers<void>();
 
-  const { baseUrl, defsFileDir } = await startTestServer(t, {
+  const { baseUrl, defsFileDir } = await startTestServer({
     onlyLocalDefinitions: false,
     fetcher: async (url) => {
-      assert.equal(url, "https://example.test/definitions/v3/999.json");
+      expect(url).toBe("https://example.test/definitions/v3/999.json");
       fetchCount += 1;
       markFetchStarted();
       await pendingFetch;
@@ -170,19 +175,19 @@ test("fetches missing definitions remotely, deduplicates concurrent requests, an
   releaseFetch();
 
   const [res1, res2] = await Promise.all([first, second]);
-  assert.equal(res1.status, 200);
-  assert.equal(res2.status, 200);
-  assert.deepEqual(await res1.json(), remoteDef);
-  assert.deepEqual(await res2.json(), remoteDef);
-  assert.equal(fetchCount, 1);
+  expect(res1.status).toBe(200);
+  expect(res2.status).toBe(200);
+  expect(await res1.json()).toEqual(remoteDef);
+  expect(await res2.json()).toEqual(remoteDef);
+  expect(fetchCount).toBe(1);
 
   const cached = JSON.parse(
     fs.readFileSync(path.join(defsFileDir, "v3", "999.json"), "utf8"),
   );
-  assert.deepEqual(cached, remoteDef);
+  expect(cached).toEqual(remoteDef);
 });
 
-test("serves stale cached definition immediately and refreshes it in the background", async (t) => {
+test("serves stale cached definition immediately and refreshes it in the background", async () => {
   const cachedDef = {
     vendorProductId: 456,
     name: "Stale Cached",
@@ -193,10 +198,10 @@ test("serves stale cached definition immediately and refreshes it in the backgro
     ...cachedDef,
     name: "Fresh Remote",
   };
-  let refreshed;
-  const refreshDone = new Promise((resolve) => (refreshed = resolve));
+  const { promise: refreshDone, resolve: refreshed } =
+    Promise.withResolvers<void>();
 
-  const { baseUrl, defsFileDir } = await startTestServer(t, {
+  const { baseUrl, defsFileDir } = await startTestServer({
     onlyLocalDefinitions: false,
     setup: ({ defsFileDir }) => {
       const cachedPath = path.join(defsFileDir, "v3", "456.json");
@@ -206,15 +211,15 @@ test("serves stale cached definition immediately and refreshes it in the backgro
       fs.utimesSync(cachedPath, staleTime, staleTime);
     },
     fetcher: async (url) => {
-      assert.equal(url, "https://example.test/definitions/v3/456.json");
+      expect(url).toBe("https://example.test/definitions/v3/456.json");
       refreshed();
       return Response.json(updatedDef);
     },
   });
 
   const firstRes = await fetch(`${baseUrl}/definitions/v3/456.json`);
-  assert.equal(firstRes.status, 200);
-  assert.deepEqual(await firstRes.json(), cachedDef);
+  expect(firstRes.status).toBe(200);
+  expect(await firstRes.json()).toEqual(cachedDef);
 
   await refreshDone;
   // Wait for atomic rename to finish writing the refreshed file to disk.
@@ -229,40 +234,38 @@ test("serves stale cached definition immediately and refreshes it in the backgro
   }
 
   const secondRes = await fetch(`${baseUrl}/definitions/v3/456.json`);
-  assert.equal(secondRes.status, 200);
-  assert.deepEqual(await secondRes.json(), updatedDef);
-  assert.deepEqual(
+  expect(secondRes.status).toBe(200);
+  expect(await secondRes.json()).toEqual(updatedDef);
+  expect(
     JSON.parse(
       fs.readFileSync(path.join(defsFileDir, "v3", "456.json"), "utf8"),
     ),
-    updatedDef,
-  );
+  ).toEqual(updatedDef);
 });
 
-test("handles HEAD with Content-Length and rejects unsupported methods under /definitions/", async (t) => {
-  const { baseUrl } = await startTestServer(t);
+test("handles HEAD with Content-Length and rejects unsupported methods under /definitions/", async () => {
+  const { baseUrl } = await startTestServer();
   const expectedBody = JSON.stringify(catalog.hash);
 
   const headRes = await fetch(`${baseUrl}/definitions/hash.json`, {
     method: "HEAD",
   });
-  assert.equal(headRes.status, 200);
-  assert.equal(
-    Number(headRes.headers.get("content-length")),
+  expect(headRes.status).toBe(200);
+  expect(Number(headRes.headers.get("content-length"))).toBe(
     Buffer.byteLength(expectedBody),
   );
-  assert.equal(await headRes.text(), "");
+  expect(await headRes.text()).toBe("");
 
   const postRes = await fetch(`${baseUrl}/definitions/hash.json`, {
     method: "POST",
   });
-  assert.equal(postRes.status, 405);
-  assert.equal(postRes.headers.get("allow"), "GET, HEAD");
+  expect(postRes.status).toBe(405);
+  expect(postRes.headers.get("allow")).toBe("GET, HEAD");
 });
 
-test("rejects unsafe integer definition IDs without fetching remotely", async (t) => {
+test("rejects unsafe integer definition IDs without fetching remotely", async () => {
   let fetched = false;
-  const { baseUrl } = await startTestServer(t, {
+  const { baseUrl } = await startTestServer({
     onlyLocalDefinitions: false,
     fetcher: async () => {
       fetched = true;
@@ -273,38 +276,38 @@ test("rejects unsafe integer definition IDs without fetching remotely", async (t
   const res = await fetch(
     `${baseUrl}/definitions/v3/99999999999999999999999.json`,
   );
-  assert.equal(res.status, 404);
-  assert.equal(fetched, false);
+  expect(res.status).toBe(404);
+  expect(fetched).toBe(false);
 });
 
-test("returns client errors for malformed URIs and path traversal instead of SPA fallback", async (t) => {
-  const { baseUrl } = await startTestServer(t);
+test("returns client errors for malformed URIs and path traversal instead of SPA fallback", async () => {
+  const { baseUrl } = await startTestServer();
 
   const malformedRes = await fetch(`${baseUrl}/%c0%af`);
-  assert.equal(malformedRes.status, 400);
+  expect(malformedRes.status).toBe(400);
 
   const traversalRes = await fetch(`${baseUrl}/..%2F..%2Fetc/passwd`);
-  assert.ok(traversalRes.status === 400 || traversalRes.status === 403);
+  expect([400, 403]).toContain(traversalRes.status);
 });
 
-test("returns client errors for bad /desktop-fonts/ requests", async (t) => {
-  const { baseUrl } = await startTestServer(t);
+test("returns client errors for bad /desktop-fonts/ requests", async () => {
+  const { baseUrl } = await startTestServer();
 
   const malformedRes = await fetch(`${baseUrl}/desktop-fonts/%c0%af`);
-  assert.equal(malformedRes.status, 400);
+  expect(malformedRes.status).toBe(400);
 
   const traversalRes = await fetch(`${baseUrl}/desktop-fonts/..%2Findex.html`);
-  assert.ok(traversalRes.status === 400 || traversalRes.status === 403);
+  expect([400, 403]).toContain(traversalRes.status);
 
   const postRes = await fetch(`${baseUrl}/desktop-fonts/fonts.css`, {
     method: "POST",
   });
-  assert.equal(postRes.status, 405);
+  expect(postRes.status).toBe(405);
 });
 
-test("rejects leading-zero and out-of-range definition IDs without fetching remotely", async (t) => {
+test("rejects leading-zero and out-of-range definition IDs without fetching remotely", async () => {
   let fetched = false;
-  const { baseUrl } = await startTestServer(t, {
+  const { baseUrl } = await startTestServer({
     onlyLocalDefinitions: false,
     fetcher: async () => {
       fetched = true;
@@ -313,11 +316,11 @@ test("rejects leading-zero and out-of-range definition IDs without fetching remo
   });
 
   const leadingZeroRes = await fetch(`${baseUrl}/definitions/v3/0123.json`);
-  assert.equal(leadingZeroRes.status, 404);
+  expect(leadingZeroRes.status).toBe(404);
 
   const outOfRangeRes = await fetch(
     `${baseUrl}/definitions/v3/4294967296.json`,
   );
-  assert.equal(outOfRangeRes.status, 404);
-  assert.equal(fetched, false);
+  expect(outOfRangeRes.status).toBe(404);
+  expect(fetched).toBe(false);
 });

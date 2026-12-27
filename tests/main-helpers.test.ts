@@ -1,13 +1,12 @@
-const assert = require("node:assert/strict");
-const { test } = require("node:test");
-const {
+import { expect, test } from "vitest";
+import {
   formatUsbId,
   getVendorProductId,
   getVisibleWindowBounds,
   isExternalHttpUrl,
   isViaOrigin,
   toLocalServerUrl,
-} = require("../src/main-helpers.ts");
+} from "../src/main-helpers";
 
 test("isViaOrigin accepts only the via-desktop app origin", () => {
   for (const url of [
@@ -18,7 +17,7 @@ test("isViaOrigin accepts only the via-desktop app origin", () => {
     "via-desktop://index.html#section",
     "VIA-DESKTOP://INDEX.HTML/test",
   ]) {
-    assert.equal(isViaOrigin(url), true, url);
+    expect(isViaOrigin(url), url).toBe(true);
   }
 
   for (const url of [
@@ -30,7 +29,7 @@ test("isViaOrigin accepts only the via-desktop app origin", () => {
     "via-desktop:index.html/test",
     "not a url",
   ]) {
-    assert.equal(isViaOrigin(url), false, url);
+    expect(isViaOrigin(url), url).toBe(false);
   }
 });
 
@@ -39,21 +38,21 @@ test("toLocalServerUrl pins requests to 127.0.0.1 and rejects non-app origins", 
     "via-desktop://index.html/design?tab=1",
     43210,
   );
-  assert.equal(valid?.href, "http://127.0.0.1:43210/design?tab=1");
+  expect(valid?.href).toBe("http://127.0.0.1:43210/design?tab=1");
 
   const root = toLocalServerUrl("via-desktop://index.html", 43210);
-  assert.equal(root?.href, "http://127.0.0.1:43210/");
+  expect(root?.href).toBe("http://127.0.0.1:43210/");
 
   for (const url of [
     "via-desktop://index.html//evil.com/steal?x=1",
     "via-desktop://index.html/\\evil.com/steal",
   ]) {
     const resolved = toLocalServerUrl(url, 43210);
-    assert.equal(resolved?.origin, "http://127.0.0.1:43210", url);
+    expect(resolved?.origin, url).toBe("http://127.0.0.1:43210");
   }
 
-  assert.equal(toLocalServerUrl("via-desktop://evil.com/x", 43210), undefined);
-  assert.equal(toLocalServerUrl("https://usevia.app/", 43210), undefined);
+  expect(toLocalServerUrl("via-desktop://evil.com/x", 43210)).toBeUndefined();
+  expect(toLocalServerUrl("https://usevia.app/", 43210)).toBeUndefined();
 });
 
 test("isExternalHttpUrl accepts only http and https URLs", () => {
@@ -62,7 +61,7 @@ test("isExternalHttpUrl accepts only http and https URLs", () => {
     "https://example.com/path",
     "HTTPS://EXAMPLE.COM/path",
   ]) {
-    assert.equal(isExternalHttpUrl(url), true, url);
+    expect(isExternalHttpUrl(url), url).toBe(true);
   }
 
   for (const url of [
@@ -71,34 +70,32 @@ test("isExternalHttpUrl accepts only http and https URLs", () => {
     "via-desktop://index.html",
     "not a url",
   ]) {
-    assert.equal(isExternalHttpUrl(url), false, url);
+    expect(isExternalHttpUrl(url), url).toBe(false);
   }
 });
 
 test("getVendorProductId and formatUsbId handle unsigned high IDs and zero padding", () => {
-  assert.equal(getVendorProductId(0xfeed, 0x0001), 0xfeed0001);
-  assert.ok(getVendorProductId(0xfeed, 0x0001) > 0);
-  assert.equal(formatUsbId(0x046d, 0x000a), "046d:000a");
-  assert.equal(formatUsbId(0xfeed, 0x0001), "feed:0001");
+  expect(getVendorProductId(0xfeed, 0x0001)).toBe(0xfeed0001);
+  expect(getVendorProductId(0xfeed, 0x0001)).toBeGreaterThan(0);
+  expect(formatUsbId(0x046d, 0x000a)).toBe("046d:000a");
+  expect(formatUsbId(0xfeed, 0x0001)).toBe("feed:0001");
 });
 
 test("getVisibleWindowBounds validates types, finiteness, size, and display overlap", () => {
   const displays = [{ x: 0, y: 0, width: 1920, height: 1080 }];
 
-  assert.deepEqual(
+  expect(
     getVisibleWindowBounds(
       { x: 10, y: 20, width: 1200, height: 800 },
       displays,
     ),
-    { x: 10, y: 20, width: 1200, height: 800, isMaximized: false },
-  );
-  assert.deepEqual(
+  ).toEqual({ x: 10, y: 20, width: 1200, height: 800, isMaximized: false });
+  expect(
     getVisibleWindowBounds(
       { x: 10, y: 20, width: 1200, height: 800, isMaximized: true },
       displays,
     ),
-    { x: 10, y: 20, width: 1200, height: 800, isMaximized: true },
-  );
+  ).toEqual({ x: 10, y: 20, width: 1200, height: 800, isMaximized: true });
 
   for (const invalid of [
     null,
@@ -111,6 +108,6 @@ test("getVisibleWindowBounds validates types, finiteness, size, and display over
     { x: 1821, y: 20, width: 1200, height: 800 },
     { x: -32000, y: -32000, width: 160, height: 28 },
   ]) {
-    assert.equal(getVisibleWindowBounds(invalid, displays), undefined);
+    expect(getVisibleWindowBounds(invalid, displays)).toBeUndefined();
   }
 });
