@@ -43,9 +43,15 @@ function bundleFontsPlugin(): Plugin {
           );
           cssChunks.push(woff2OnlyCss);
 
-          for (const match of woff2OnlyCss.matchAll(
-            /url\(\.\/files\/([^)]+\.woff2)\)/g,
-          )) {
+          const matches = [
+            ...woff2OnlyCss.matchAll(/url\(\.\/files\/([^)]+\.woff2)\)/g),
+          ];
+          if (matches.length === 0) {
+            throw new Error(
+              `No woff2 font files found in ${pkg}/${weight}.css`,
+            );
+          }
+          for (const match of matches) {
             const fileName = match[1];
             fs.copyFileSync(
               path.join(pkgDir, "files", fileName),
