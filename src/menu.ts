@@ -1,9 +1,16 @@
 import { Menu, shell } from "electron";
-import settings from "electron-settings";
+import log from "electron-log/main";
+
+const runMenuAction = (label: string, action: () => Promise<void>) => () => {
+  void action().catch((error) => {
+    log.error(`Menu action failed (${label})`, error);
+  });
+};
 
 export const initMenu = (
+  onlyLocalDefinitions: boolean,
   downloadKeyboardDefinitions: () => Promise<void>,
-  localDefinitionsChanged: () => Promise<void>,
+  localDefinitionsChanged: (onlyLocal: boolean) => Promise<void>,
   clearAllowedUnknownDevices: () => Promise<void>,
   openLogsFolder: () => Promise<void>,
 ) => {
@@ -19,28 +26,37 @@ export const initMenu = (
         {
           id: "force-download",
           label: "Force download definitions",
-          enabled: !settings.getSync("onlyLocalDefinitions"),
-          click: downloadKeyboardDefinitions,
+          enabled: !onlyLocalDefinitions,
+          click: runMenuAction(
+            "Force download definitions",
+            downloadKeyboardDefinitions,
+          ),
         },
         {
           label: "Only use local definitions",
           type: "checkbox",
-          checked: !!settings.getSync("onlyLocalDefinitions"),
-          click: async () => {
-            const nextValue = !(await settings.get("onlyLocalDefinitions"));
-            await settings.set("onlyLocalDefinitions", nextValue);
-
+          checked: onlyLocalDefinitions,
+          click: (menuItem) => {
+            const nextValue = menuItem.checked;
             const forceDownloadItem = menu.getMenuItemById("force-download");
             if (forceDownloadItem) {
               forceDownloadItem.enabled = !nextValue;
             }
 
-            await localDefinitionsChanged();
+            void localDefinitionsChanged(nextValue).catch((error) => {
+              log.error(
+                "Menu action failed (Only use local definitions)",
+                error,
+              );
+            });
           },
         },
         {
           label: "Clear allowed unknown devices",
-          click: clearAllowedUnknownDevices,
+          click: runMenuAction(
+            "Clear allowed unknown devices",
+            clearAllowedUnknownDevices,
+          ),
         },
       ],
     },
@@ -49,15 +65,15 @@ export const initMenu = (
       submenu: [
         {
           label: "Open Logs Folder",
-          click: openLogsFolder,
+          click: runMenuAction("Open Logs Folder", openLogsFolder),
         },
         {
           label: "Learn More",
-          click: async () => {
+          click: runMenuAction("Learn More", async () => {
             await shell.openExternal(
               "https://github.com/cebby2420/via-desktop",
             );
-          },
+          }),
         },
       ],
     },
