@@ -36,13 +36,13 @@
     "@fontsource/fira-sans-condensed": "^5.3.1",
     "@types/finalhandler": "^1.2.4",
     "@types/serve-static": "^2.2.0",
-    "electron": "45.8.1",
+    "electron": "45.8.2",
     "oxfmt": "^0.84.0",
     "oxlint": "^1.99.0",
     "oxlint-tsgolint": "^7.1.2000",
     "tsx": "^4.23.16",
     "typescript": "~7.1.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.6"
   },
   "repository": {
     "type": "git",
